@@ -97,16 +97,17 @@ def prune_by_outcomes(box, target, target_sq, f_hi, cases):
     return None, f_hi
 
 
-def initialize_worker(target, marks, patterns, target_sq, max_depth):
+def initialize_worker(target, marks, patterns, target_sq, max_depth, phase_refinement, phase_start_depth, shared_facets):
     global _worker_config
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     prune = partial(prune_by_outcomes, cases=polarization_cases(target, marks))
-    _worker_config = (target, marks, patterns, target_sq, max_depth, prune)
+    _worker_config = (target, marks, patterns, target_sq, max_depth, prune,
+                      phase_refinement, phase_start_depth, shared_facets)
 
 
 def process_batch(task, budget):
     """Visit at most budget nodes, returning a covering frontier to the parent."""
-    target, marks, patterns, target_sq, max_depth, prune = _worker_config
+    target, marks, patterns, target_sq, max_depth, prune, phase_refinement, phase_start_depth, shared_facets = _worker_config
     pending = [task]
     remaining = []
     counts = Counter()
@@ -114,7 +115,9 @@ def process_batch(task, budget):
         if not pending:
             break
         depth, box = pending.pop()
-        reason, refined = refine_box(box, target, marks, patterns, target_sq, prune)
+        phase_levels = phase_refinement if depth >= phase_start_depth else 0
+        reason, refined = refine_box(box, target, marks, patterns, target_sq, prune,
+                                     phase_refinement=phase_levels, shared_facets=shared_facets)
         if refined is None:
             counts[reason] += 1
             continue
@@ -150,13 +153,16 @@ def run_search(args, log, csv_file, run_id):
     status = "complete"
     started = perf_counter()
     log_event(log, run_id, "start", target=args.target, witness=args.witness, scale=SCALE, workers=args.workers,
-              batch_size=args.batch_size, max_depth=args.max_depth, initial=initial)
+              batch_size=args.batch_size, max_depth=args.max_depth, initial=initial,
+              phase_refinement=args.phase_refinement, phase_start_depth=args.phase_start_depth,
+              shared_facets=args.shared_facets)
     pool = None
     try:
         pool = ProcessPoolExecutor(
             max_workers=args.workers, mp_context=mp.get_context("spawn"),
             initializer=initialize_worker,
-            initargs=(args.target, marks, patterns, target_sq, args.max_depth),
+            initargs=(args.target, marks, patterns, target_sq, args.max_depth,
+                      args.phase_refinement, args.phase_start_depth, args.shared_facets),
         )
         while queue or active:
             while queue and len(active) < args.workers:
@@ -228,12 +234,17 @@ def parse_args(argv):
     parser.add_argument("--workers", type=int, default=min(cpu_count, 61) if os.name == "nt" else cpu_count)
     parser.add_argument("--max-depth", type=int, default=44)
     parser.add_argument("--batch-size", type=int, default=2048)
+    parser.add_argument("--phase-refinement", type=int, default=0)
+    parser.add_argument("--phase-start-depth", type=int, default=40)
+    parser.add_argument("--shared-facets", action="store_true")
     parser.add_argument("--output-dir", type=Path, default=Path.cwd())
     args = parser.parse_args(argv)
     if args.workers < 1 or (os.name == "nt" and args.workers > 61):
         parser.error("workers must be positive and at most 61 on Windows")
     if args.max_depth < 0 or args.batch_size < 1:
         parser.error("max-depth must be nonnegative and batch-size must be positive")
+    if args.phase_refinement < 0 or args.phase_start_depth < 0:
+        parser.error("phase-refinement and phase-start-depth must be nonnegative")
     if args.target is None:
         args.target = WITNESS_CAP if args.witness else target_value("0.04920")
     return args
@@ -251,6 +262,7 @@ def main(argv=None):
         if args.help:
             summary(("python parallel_refinement.py [--target 0.04920 | --witness] [--workers N]",
                      "  [--max-depth 44] [--batch-size 2048] [--output-dir DIR]",
+                     "  [--shared-facets] [--phase-refinement 0] [--phase-start-depth 40]",
                      "Targets: 0.04915 through 0.051498. --witness tests all strict improvements.",
                      "Results append to run.log and remaining_boxes.csv."))
             return 0

@@ -81,7 +81,7 @@ def spectral_edge_cap(previous, heavy_lo, n0, r0, r1, w1, mu1, c1, h1):
     return min(previous, mul_hi(amplitude, amplitude))
 
 
-def marginal_phase_excluded(bounds, x0, x1, s0, s1):
+def marginal_phase_excluded(bounds, x0, x1, s0, s1, *, shared_facets=False):
     """Exclude one phase rectangle. g=s+ip, p>0, and b=u+iv=G01*G20."""
     n0, n1, heavy0, heavy1, light0, light1, c0, c1, h0, h1, r0, b1, corr, target, main = bounds
     gram0 = max(0, h0-x1)
@@ -113,6 +113,20 @@ def marginal_phase_excluded(bounds, x0, x1, s0, s1):
           -mul_lo(heavy0,mul_lo(n0,light0))+1)//2
     u1 = sqrt_hi(mul_hi(x1,c1))
     u0 = -u1
+    if shared_facets:
+        # Let a=G20, b=G01 and Y_k=omega^k*a+omega^(-k)*conj(b).
+        # The two extreme-column facet inequalities have slack
+        # (sqrt(3)*d-s)/2 + Re(omega^alpha*Y_1) and
+        # (sqrt(3)*d+s)/2 - Re(omega^alpha*Y_2), with d=R-p.
+        # Sum products of these nonnegative slacks, cyclically shifting
+        # the second setting by j. Orthogonality gives
+        # 2 Re(omega^j*Y_1*conj(Y_2)) <= 3*d^2-s^2 for all three j.
+        # Substitute Y_1*conj(Y_2)=2u+omega^2*c+omega*x.
+        facet_cap = 3*mul_hi(d1,d1) - mul_lo(abs_s0,abs_s0)
+        u0 = max(u0, (2*c0-x1-facet_cap)//2, (2*x0-c1-facet_cap)//2)
+        u1 = min(u1, (facet_cap+c1+x1+3)//4)
+        if u0 > u1:
+            return True
     for _ in range(2):
         products = (s0*u0,s0*u1,s1*u0,s1*u1)
         low = min(products)//SCALE-L1
@@ -156,7 +170,22 @@ def marginal_phase_excluded(bounds, x0, x1, s0, s1):
     return min(mixed_sq,other_sq)<0 or main > sqrt_hi(other_sq)+sqrt_hi(mixed_sq)
 
 
-def all_phases_excluded(bounds, x0, x1, perp):
+def phase_children_excluded(bounds, xl, xh, sl, sh, levels, shared_facets):
+    """Bisect an inconclusive phase rectangle, keeping both closed halves."""
+    if levels == 0 or (xh-xl < 2 and sh-sl < 2):
+        return False
+    xm, sm = (xl+xh)//2, (sl+sh)//2
+    x_parts = ((xl, xm), (xm, xh)) if xh-xl >= 2 else ((xl, xh),)
+    s_parts = ((sl, sm), (sm, sh)) if sh-sl >= 2 else ((sl, sh),)
+    for xa, xb in x_parts:
+        for sa, sb in s_parts:
+            if not marginal_phase_excluded(bounds, xa, xb, sa, sb, shared_facets=shared_facets):
+                if not phase_children_excluded(bounds, xa, xb, sa, sb, levels-1, shared_facets):
+                    return False
+    return True
+
+
+def all_phases_excluded(bounds, x0, x1, perp, phase_refinement=0, *, shared_facets=False):
     if x0 > x1:
         return True
     for i in range(3):
@@ -165,8 +194,9 @@ def all_phases_excluded(bounds, x0, x1, perp):
         for j in range(6):
             sl = -perp+2*perp*j//6
             sh = -perp+2*perp*(j+1)//6
-            if not marginal_phase_excluded(bounds,xl,xh,sl,sh):
-                return False
+            if not marginal_phase_excluded(bounds, xl, xh, sl, sh, shared_facets=shared_facets):
+                if not phase_children_excluded(bounds, xl, xh, sl, sh, phase_refinement, shared_facets):
+                    return False
     return True
 
 
@@ -189,7 +219,7 @@ def prepare(target):
     return initial, marks, rounded_edge_patterns(target_sq), target_sq
 
 
-def refine_box(box, target, marks, patterns, target_sq, early_prune=None):
+def refine_box(box, target, marks, patterns, target_sq, early_prune=None, *, phase_refinement=0, shared_facets=False):
     """Exclude a box or return its tightened bounds before subdivision.
 
     An optional early-prune callback takes (box, target, target_sq, f_hi)
@@ -360,7 +390,7 @@ def refine_box(box, target, marks, patterns, target_sq, early_prune=None):
     phase_bounds = (n0, n1, heavy_lo, heavy_hi, max(0,unit-n1-heavy_hi), light_hi,
                     c0,c1,h0,h1,r0,b1,correlation_hi,target,main_lo)
     x_lo = max(0, h0-mul_hi(n1,light_hi))
-    if all_phases_excluded(phase_bounds, x_lo, heavy_edge_hi, perp):
+    if all_phases_excluded(phase_bounds, x_lo, heavy_edge_hi, perp, phase_refinement, shared_facets=shared_facets):
         return "phase", None
     return "candidate", tightened
 
